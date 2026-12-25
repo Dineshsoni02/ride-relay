@@ -21,10 +21,15 @@ import java.util.regex.Pattern;
 final class NavParser {
     static final String GMAPS = "com.google.android.apps.maps";
 
+    /** Maps' group for the live navigation notification, and for nothing else. */
+    private static final String NAV_GROUP = "navigation_status_notification_group";
+    /** A distance the string starts with, and the separator after it. */
+    private static final Pattern LEAD_DIST = Pattern.compile(
+            "(?i)^\\s*\\d[\\d.,]*\\s*(?:km|mi|ft|yd|m)\\b\\s*[·•∙|–-]?\\s*");
     private static final Pattern DIST = Pattern.compile(
-            "(?i)(\\d+(?:[.,]\\d+)?)\\s*(km|mi|ft|yd|m)\\b");
+            "(?i)(\\d+(?:[.,]\\d+)*)\\s*(km|mi|ft|yd|m)\\b");
     private static final Pattern ETA_MIN = Pattern.compile("(\\d+)\\s*min", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ETA_HR = Pattern.compile("(\\d+)\\s*(?:hr|hour)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ETA_HR = Pattern.compile("(\\d+)\\s*(?:hr|hour|h\\b)", Pattern.CASE_INSENSITIVE);
     private static final Pattern CLOCK = Pattern.compile("(\\d{1,2}):(\\d{2})(?:\\s*([ap]m))?", Pattern.CASE_INSENSITIVE);
 
     private static final String[] ICON_KEYS = {
@@ -48,8 +53,14 @@ final class NavParser {
         if (cat != null && cat.toLowerCase().contains("nav")) {
             return true;
         }
+        if (NAV_GROUP.equals(n.getGroup())) {
+            return true;
+        }
+        // Older Maps: neither marker. Promotions and "suggested route" cards can
+        // carry a sub-text too, but only navigation pins its notification.
         Bundle ex = n.extras;
-        return ex != null && ex.containsKey("android.subText");
+        return ex != null && ex.containsKey("android.subText")
+                && (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
     }
 
     static void dumpExtras(Notification n) {
@@ -97,8 +108,17 @@ final class NavParser {
         String infoText = cs(ex, Notification.EXTRA_INFO_TEXT);
         String bigText = cs(ex, Notification.EXTRA_BIG_TEXT);
 
+        if (isRedacted(title) || isRedacted(text)) {
+            // Android blanks notifications it thinks are private while the phone
+            // is locked. Nothing in it is about the route: keep the last arrow.
+            NavState.redactedMs = System.currentTimeMillis();
+            Lg.w("maps.nav content hidden by Android — keeping last state (README: "
+                    + "\"Directions freeze when the phone is locked\")");
+            return false;
+        }
+        NavState.redactedMs = 0L;
         // "Rerouting..." carries no route data; keep the previous state on the cluster.
-        if (title.isEmpty() && subText.isEmpty() && text.toLowerCase().contains("rerout")) {
+        if (isRerouting(title) || (title.isEmpty() && isRerouting(text))) {
             Lg.i("maps.nav rerouting — keeping last state");
             return false;
         }
@@ -107,15 +127,24 @@ final class NavParser {
         NavState.rawText = text;
         NavState.rawSubText = subText;
 
-        String instr = join(title, text, bigText);
-        String lower = instr.toLowerCase();
+        Fields f = readFields(title, text, subText, infoText, bigText,
+                cs(ex, "android.shortCriticalText"),
+                ex.getInt(Notification.EXTRA_PROGRESS, 0),
+                ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0));
+        String instr = join(f.instruction, text, bigText);
 
         // --- maneuver -----------------------------------------------------
-        int textManeuver = classifyManeuver(lower);
+        int textManeuver = f.maneuver;
         ManeuverMatcher.Result mr = ManeuverMatcher.match(iconSource(ex));
         int maneuver;
         String how;
-        if (textManeuver >= 0) {
+        if (textManeuver == TbtFrame.STRAIGHT && mr != null && mr.score >= 0.85
+                && mr.icon != TbtFrame.STRAIGHT) {
+            // "200 m · Head Post Office Road": with the road right after the
+            // distance, a "straight" read from words is weaker than the arrow.
+            maneuver = mr.icon;
+            how = "icon over text:" + mr.name + " " + Math.round(mr.score * 100) + "%";
+        } else if (textManeuver >= 0) {
             maneuver = textManeuver;
             how = "text";
         } else if (mr != null && mr.score >= 0.60) {
@@ -132,20 +161,8 @@ final class NavParser {
         int roundaboutExit = parseRoundaboutExit(instr);
 
         // --- distances ----------------------------------------------------
-        int stepDist = parseDistanceMeters(title);
-        if (stepDist < 0) {
-            stepDist = parseDistanceMeters(text);
-        }
-        int totalDist = parseDistanceMeters(subText);
-        if (totalDist < 0) {
-            totalDist = parseDistanceMeters(infoText);
-        }
-        if (stepDist < 0) {
-            stepDist = 0;
-        }
-        if (totalDist < 0) {
-            totalDist = stepDist;
-        }
+        int stepDist = Math.max(0, f.stepMeters);
+        int totalDist = f.totalMeters < 0 ? stepDist : f.totalMeters;
 
         // --- ETA ----------------------------------------------------------
         int[] clock = parseEtaClock(subText);
@@ -159,11 +176,15 @@ final class NavParser {
 
         // Blink the maneuver when the turn is imminent (< 100 m), matching the app.
         int icon = maneuver;
-        if (stepDist >= 0 && stepDist < 100 && maneuver != TbtFrame.DEST_REACHED) {
+        if (f.stepMeters >= 0 && stepDist < 100 && maneuver != TbtFrame.DEST_REACHED) {
             icon = maneuver + 32;
         }
 
-        String street = cleanStreet(text, title, infoText);
+        String street = f.street;
+        boolean roundabout = maneuver == TbtFrame.ROUNDABOUT_LEFT
+                || maneuver == TbtFrame.ROUNDABOUT_RIGHT;
+        NavState.roundaboutExit = roundabout && roundaboutExit >= 1 && roundaboutExit <= 7
+                ? roundaboutExit : 0;
         NavState.update(icon, stepDist, totalDist, etaSec,
                 clock == null ? -1 : clock[0], clock == null ? -1 : clock[1],
                 clock == null || clock[2] == 1, street);
@@ -175,6 +196,99 @@ final class NavParser {
                 + (clock == null ? "-" : clock[0] + ":" + clock[1] + (clock[2] == 1 ? "am" : "pm"))
                 + " exit=" + roundaboutExit + " street=\"" + street + "\"");
         return true;
+    }
+
+    /** The text side of a navigation notification, whichever layout it came in. */
+    static final class Fields {
+        /** The instruction, without the distance the new layout puts before it. */
+        String instruction = "";
+        int maneuver = -1;
+        int stepMeters = -1;
+        int totalMeters = -1;
+        String street = "";
+    }
+
+    /**
+     * Maps has two layouts. Up to Android 15:
+     *   title "900 m", text "Turn left onto MG Road", sub-text "39 min · 35 km · 4:26 pm ETA".
+     * As an Android 16+ Live Update (Maps 26.x) it says much less:
+     *   title "900 m · Turn left" or "900 m · MG Road", no text, sub-text "Arrive 4:26 pm",
+     * and the distance left is only in the progress bar, which counts metres.
+     */
+    static Fields readFields(String title, String text, String subText, String infoText,
+                             String bigText, String chip, int progress, int progressMax) {
+        Fields f = new Fields();
+        title = spaces(title);
+        text = spaces(text);
+        subText = spaces(subText);
+        infoText = spaces(infoText);
+        bigText = spaces(bigText);
+
+        // Only a distance the title starts with: "Head north on A1 40 km" has none.
+        Matcher lead = LEAD_DIST.matcher(title);
+        if (lead.find()) {
+            f.stepMeters = parseDistanceMeters(lead.group());
+            f.instruction = title.substring(lead.end()).trim();
+        } else {
+            f.instruction = title.trim();
+        }
+        if (f.stepMeters < 0) {
+            f.stepMeters = parseDistanceMeters(text);
+        }
+        if (f.stepMeters < 0) {
+            f.stepMeters = parseDistanceMeters(chip); // status-bar chip of a Live Update
+        }
+
+        // Classify on the instruction only. With the road name left in, a route
+        // "towards Head Post Office Road" read as "head ..." and drew a straight
+        // arrow over what the icon said was a turn.
+        f.maneuver = classifyManeuver(join(instructionPart(f.instruction),
+                instructionPart(text), instructionPart(bigText)));
+
+        f.totalMeters = parseDistanceMeters(subText);
+        if (f.totalMeters < 0) {
+            f.totalMeters = parseDistanceMeters(infoText);
+        }
+        // "0 of 100" would be a percentage, not a route: real ones are longer.
+        if (f.totalMeters < 0 && progressMax > 100 && progress >= 0 && progress <= progressMax) {
+            f.totalMeters = Math.max(progressMax - progress, Math.max(0, f.stepMeters));
+        }
+
+        f.street = cleanStreet(text, infoText);
+        if (f.street.isEmpty()) {
+            f.street = cleanStreet(f.instruction, "");
+        }
+        return f;
+    }
+
+    /** Maps writes "900\u00A0m"; Java's \\s does not match those spaces. */
+    static String spaces(String s) {
+        return s == null ? "" : s.replaceAll("[\\u00A0\\u202F\\u2000-\\u200A]", " ")
+                .replaceAll("[\\u200E\\u200F]", "");
+    }
+
+    private static boolean isRerouting(String s) {
+        String l = s.toLowerCase();
+        return l.startsWith("rerout") || l.startsWith("re-rout") || l.startsWith("recalculating");
+    }
+
+    /** Android's stand-in text for a notification whose content it withholds. */
+    static boolean isRedacted(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        String l = s.toLowerCase();
+        if (l.contains("notification content hidden") || l.contains("contents hidden")) {
+            return true;
+        }
+        try {
+            // The phone's own wording, so this works in any language.
+            android.content.res.Resources res = android.content.res.Resources.getSystem();
+            int id = res.getIdentifier("redacted_notification_message", "string", "android");
+            return id != 0 && s.contentEquals(res.getText(id));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** First available maneuver icon: Maps largeIcon, else Samsung chip icons. */
@@ -201,7 +315,7 @@ final class NavParser {
             return "";
         }
         CharSequence c = ex.getCharSequence(key);
-        return c == null ? "" : c.toString();
+        return c == null ? "" : spaces(c.toString());
     }
 
     static String smallIconDesc(Bundle ex) {
@@ -240,7 +354,7 @@ final class NavParser {
             return TbtFrame.DEST_REACHED;
         }
         boolean hasDirection = contains(s, "turn left", "turn right", "left onto", "right onto",
-                "left on", "right on", "keep left", "keep right", "slight", "sharp",
+                "left on", "right on", "keep left", "keep right", "slight", "sharp", "bear",
                 "roundabout", "rotary", "traffic circle", "fork", "merge",
                 "u-turn", "u turn", "uturn", "take the", "exit", "continue", "straight",
                 "head ", "go ");
@@ -259,10 +373,10 @@ final class NavParser {
         if (contains(s, "sharp right")) {
             return TbtFrame.SHARP_RIGHT;
         }
-        if (contains(s, "slight left", "bear left")) {
+        if (contains(s, "slight left", "slightly left", "bear left")) {
             return TbtFrame.SLIGHT_LEFT;
         }
-        if (contains(s, "slight right", "bear right")) {
+        if (contains(s, "slight right", "slightly right", "bear right")) {
             return TbtFrame.SLIGHT_RIGHT;
         }
         if (contains(s, "keep left")) {
@@ -300,6 +414,34 @@ final class NavParser {
         return -1;
     }
 
+    /**
+     * Lower-cased instruction with the road name cut off: what follows "onto" /
+     * "towards" is where the road is named, not what to do. The word "onto"
+     * itself stays, because Maps' short form ("Left onto MG Road") has no other
+     * verb to go by.
+     */
+    static String instructionPart(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        String l = s.toLowerCase();
+        if (l.startsWith("towards ") || l.startsWith("toward ") || l.startsWith("onto ")) {
+            return "";
+        }
+        int cut = l.length();
+        for (String k : new String[]{" onto ", " towards ", " toward "}) {
+            int i = l.indexOf(k);
+            if (i < 0) {
+                continue;
+            }
+            int end = k.equals(" onto ") ? i + " onto".length() : i;
+            if (end < cut) {
+                cut = end;
+            }
+        }
+        return l.substring(0, cut);
+    }
+
     static int parseRoundaboutExit(String s) {
         if (s == null) {
             return 0;
@@ -322,6 +464,25 @@ final class NavParser {
         return 0;
     }
 
+    /**
+     * "1.2", "1,2" (decimal comma) and "1,100" / "1,234.5" (thousands). A lone
+     * separator before three digits is a thousands mark, which is how Maps
+     * writes "1,100 ft"; it never prints three decimals.
+     */
+    private static double number(String n) {
+        int last = Math.max(n.lastIndexOf('.'), n.lastIndexOf(','));
+        if (last < 0) {
+            return Double.parseDouble(n);
+        }
+        String head = n.substring(0, last).replaceAll("[.,]", "");
+        String tail = n.substring(last + 1);
+        boolean mixed = n.indexOf('.') >= 0 && n.indexOf(',') >= 0;
+        if (!mixed && tail.length() == 3 && !head.equals("0")) {
+            return Double.parseDouble(head + tail);
+        }
+        return Double.parseDouble(head + "." + tail);
+    }
+
     /** Returns metres, or -1 when nothing parseable was found. */
     static int parseDistanceMeters(String s) {
         if (s == null || s.isEmpty()) {
@@ -329,8 +490,8 @@ final class NavParser {
         }
         Matcher m = DIST.matcher(s);
         if (m.find()) {
-            double v = Double.parseDouble(m.group(1).replace(',', '.'));
             String u = m.group(2).toLowerCase();
+            double v = number(m.group(1));
             double metres;
             switch (u) {
                 case "km":
@@ -404,7 +565,7 @@ final class NavParser {
     }
 
     /** Reduces Maps' instruction text to just the road name. */
-    private static String cleanStreet(String text, String title, String info) {
+    private static String cleanStreet(String text, String info) {
         String t = text == null ? "" : text.trim();
         if (t.isEmpty()) {
             t = info == null ? "" : info.trim();
@@ -427,14 +588,25 @@ final class NavParser {
         }
         lt = t.toLowerCase();
 
+        // "Head north on MG Road", "Continue on NH 48"
+        i = lt.indexOf(" on ");
+        if (i >= 0 && (lt.startsWith("head ") || lt.startsWith("continue")
+                || lt.startsWith("stay") || lt.startsWith("turn "))) {
+            t = t.substring(i + 4).trim();
+            lt = t.toLowerCase();
+        }
+
         // Anything still starting with a bare instruction has no road name; leave it blank.
         if (lt.startsWith("turn ") || lt.startsWith("keep ") || lt.startsWith("merge")
-                || lt.startsWith("continue") || lt.startsWith("head ")
+                || lt.startsWith("continue")
+                || lt.matches("head (north|south|east|west|toward|straight|back).*")
                 || lt.startsWith("take ") || lt.startsWith("exit")
                 || lt.startsWith("slight") || lt.startsWith("sharp")
                 || lt.startsWith("u-turn") || lt.startsWith("u turn")
                 || lt.startsWith("roundabout") || lt.startsWith("arrive")
-                || lt.startsWith("start") || lt.startsWith("rerout")) {
+                || lt.startsWith("bear ") || lt.startsWith("make a ")
+                || lt.startsWith("at the roundabout") || lt.startsWith("you have")
+                || lt.startsWith("go straight") || lt.startsWith("starting") || lt.startsWith("rerout")) {
             t = "";
         }
         return t.trim();

@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#101A26</color>
+
+    <!-- Rider theme. Mirrored as constants in Ui.java; keep the two in step. -->
+    <color name="rr_bg">#0B1118</color>
+    <color name="rr_bar">#101A26</color>
+    <color name="rr_surface">#141F2C</color>
+    <color name="rr_surface_2">#1C2939</color>
+    <color name="rr_stroke">#243447</color>
+    <color name="rr_text">#E9EEF4</color>
+    <color name="rr_text_2">#8D9AAB</color>
+    <color name="rr_accent">#38D6F5</color>
+    <color name="rr_ripple">#3338D6F5</color>
 </resources>

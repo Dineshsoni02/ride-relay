@@ -47,6 +47,12 @@ final class TbtFrame {
 
     private static final int GPS_ACTIVE = 1;
 
+    /**
+     * Echo of the cluster's take-me-home counter (control byte 5), which the
+     * official frame layout carries back in byte 13.
+     */
+    static volatile int takeMeHomeAck = 0;
+
     private TbtFrame() {
     }
 
@@ -163,7 +169,7 @@ final class TbtFrame {
         b[10] = total[2];
         b[11] = total[1];
         b[12] = (byte) (total[0] | (GPS_ACTIVE << 2));
-        b[13] = 0;
+        b[13] = (byte) takeMeHomeAck;
         if (t.length() > 0) {
             byte[] tb = t.getBytes(StandardCharsets.US_ASCII);
             int n = Math.min(tb.length, 31);

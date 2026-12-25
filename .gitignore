@@ -1,6 +1,8 @@
 # ---- Build output -------------------------------------------------------
 /app/build/
 /app/out/
+/tools/fakebike/build/
+/tools/fakebike/out/
 
 # ---- Signing keys: never commit -----------------------------------------
 *.jks

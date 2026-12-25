@@ -20,7 +20,7 @@ import java.util.Arrays;
  *   4  bits1-6 playlist page, bits7-8 new playlist request
  *   5  take me home       6  resume            7  pause
  *   8  next track         9  previous track   10  stop
- *  11  missed call get   12  alert get (unused)  13  launch media player
+ *  11  missed call get   12  alert get         13  launch media player
  *  14  playlist song req 15  playlist song    16  dial index   17  dial txn
  * </pre>
  *
@@ -39,7 +39,33 @@ final class Controls {
     private static int next;
     private static int prev;
     private static int stop;
+    private static int home;
+    private static int alertGet;
+    private static int launch;
     private static boolean bootstrapped;
+    private static long lastUnmappedLogMs;
+
+    /*
+     * Echoes for the general packet's ack block (v2 bytes 7-12). The cluster
+     * compares these with its own counters to know a key press was handled.
+     */
+    static volatile int ackResume;
+    static volatile int ackPause;
+    static volatile int ackNext;
+    static volatile int ackPrev;
+    static volatile int ackStop;
+    static volatile int ackLaunch;
+
+    /** The control characteristic as last read, for the cluster report. */
+    static synchronized String lastHex() {
+        return last == null ? "nothing yet" : TbtFrame.hex(last);
+    }
+
+    /** Forget the previous sample: a new link starts from a fresh bootstrap. */
+    static synchronized void reset() {
+        last = null;
+        bootstrapped = false;
+    }
 
     private Controls() {
     }
@@ -63,6 +89,9 @@ final class Controls {
         int prevKey = b[9] & 0xFF;
         int stopKey = b[10] & 0xFF;
         int missed = b[11] & 0xFF;
+        int homeKey = b[5] & 0xFF;
+        int alert = b[12] & 0xFF;
+        int launchKey = b[13] & 0xFF;
 
         if (!bootstrapped) {
             bootstrapped = true;
@@ -76,9 +105,42 @@ final class Controls {
             prev = prevKey;
             stop = stopKey;
             missedGet = missed;
+            home = homeKey;
+            alertGet = alert;
+            launch = launchKey;
+            // Whatever the cluster already holds is old news, so echo it back
+            // as handled rather than leaving a request looking unanswered.
+            ackResume = resumeKey;
+            ackPause = pauseKey;
+            ackNext = nextKey;
+            ackPrev = prevKey;
+            ackStop = stopKey;
+            ackLaunch = launchKey;
+            TbtFrame.takeMeHomeAck = homeKey;
+            PhoneBridge.get().seedAcks(accept, reject, rejectSms, missed, alert);
             Lg.i("control bootstrap vol=" + vol + " val=" + TbtFrame.hex(b));
+            // The status packet sent when the link came up still carried the
+            // previous link's echoes; send the corrected ones now.
+            RelayService.pushGeneralNow();
             return;
         }
+        boolean known = vol != volumeNibble || accept != callAccept || reject != callReject
+                || rejectSms != callRejectSms || missed != missedGet || alert != alertGet
+                || homeKey != home || resumeKey != resume || pauseKey != pause
+                || nextKey != next || prevKey != prev || stopKey != stop
+                || launchKey != launch;
+        if (!known) {
+            // A byte nobody has mapped yet moved (playlist, dial keys, or
+            // something model-specific). Worth seeing when working out a new
+            // cluster, but never more than once every two seconds.
+            long now = System.currentTimeMillis();
+            if (now - lastUnmappedLogMs > 2000L) {
+                lastUnmappedLogMs = now;
+                Lg.i("control: unmapped change val=" + TbtFrame.hex(b));
+            }
+            return;
+        }
+        Lg.i("control key val=" + TbtFrame.hex(b));
 
         if (vol != volumeNibble) {
             volumeNibble = vol;
@@ -100,25 +162,67 @@ final class Controls {
             missedGet = missed;
             PhoneBridge.get().onMissedCallRequested(missed);
         }
+        if (alert != alertGet) {
+            alertGet = alert;
+            PhoneBridge.get().onAlertRequested(alert);
+        }
+        if (homeKey != home) {
+            home = homeKey;
+            TbtFrame.takeMeHomeAck = homeKey;
+            Lg.i("cluster: take me home");
+            Context c = RelayService.context();
+            if (c != null) {
+                HomeNav.start(c, true);
+            }
+            if (!NavState.active) {
+                // The echo of this key travels in the arrow frame, and with no
+                // route running none is being sent. One "no navigation" frame
+                // carries it without changing what the cluster shows.
+                ClusterLink.get().sendTbt(TbtFrame.stop());
+            }
+        }
+        boolean mediaAck = false;
         if (resumeKey != resume) {
             resume = resumeKey;
+            ackResume = resumeKey;
             media(KeyEvent.KEYCODE_MEDIA_PLAY);
+            mediaAck = true;
         }
         if (pauseKey != pause) {
             pause = pauseKey;
+            ackPause = pauseKey;
             media(KeyEvent.KEYCODE_MEDIA_PAUSE);
+            mediaAck = true;
         }
         if (nextKey != next) {
             next = nextKey;
+            ackNext = nextKey;
             media(KeyEvent.KEYCODE_MEDIA_NEXT);
+            mediaAck = true;
         }
         if (prevKey != prev) {
             prev = prevKey;
+            ackPrev = prevKey;
             media(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+            mediaAck = true;
         }
         if (stopKey != stop) {
             stop = stopKey;
+            ackStop = stopKey;
             media(KeyEvent.KEYCODE_MEDIA_STOP);
+            mediaAck = true;
+        }
+        if (launchKey != launch) {
+            launch = launchKey;
+            ackLaunch = launchKey;
+            // A background app may not open the music player's screen, so the
+            // nearest thing to "launch media player" is to start playback.
+            Lg.i("cluster: launch media player -> play");
+            media(KeyEvent.KEYCODE_MEDIA_PLAY);
+            mediaAck = true;
+        }
+        if (mediaAck) {
+            RelayService.pushGeneralNow();
         }
     }
 

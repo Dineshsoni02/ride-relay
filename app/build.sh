@@ -6,16 +6,29 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
 BT="$SDK/build-tools/35.0.0"
 AJ="$SDK/platforms/android-34/android.jar"
-OUT="$ROOT/out"
-BUILD="$ROOT/build"
+OUT="${OUT_DIR:-$ROOT/out}"
+BUILD="${BUILD_DIR:-$ROOT/build}"
 
 for t in aapt2 d8 zipalign apksigner; do
   [ -x "$BT/$t" ] || { echo "missing $BT/$t"; exit 1; }
 done
 [ -f "$AJ" ] || { echo "missing android.jar at $AJ"; exit 1; }
 
-rm -rf "$BUILD" "$OUT"
+# BUILD_DIR and OUT_DIR come from the environment, so never "rm -rf" whatever
+# they point at. The scratch directory is cleared only if this script made it
+# (it leaves a marker) or it is the default one; the output directory is never
+# cleared, the APK in it is simply replaced.
+MARK="$BUILD/.ride-relay-build"
+if [ -d "$BUILD" ] && [ -n "$(ls -A "$BUILD")" ]; then
+  if [ -f "$MARK" ] || [ "$BUILD" = "$ROOT/build" ]; then
+    rm -rf "$BUILD"
+  else
+    echo "refusing to clear $BUILD: it is not empty and was not made by this script"
+    exit 1
+  fi
+fi
 mkdir -p "$BUILD/classes" "$BUILD/gen" "$OUT"
+: > "$MARK"
 
 echo "== aapt2 compile =="
 if [ -d "$ROOT/res" ]; then

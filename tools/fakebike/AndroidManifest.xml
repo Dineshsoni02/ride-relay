@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Emulator-only test double: a GATT peripheral laid out like the Pulsar cluster,
+     so Ride Relay can be exercised end to end without a motorcycle. Never shipped. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="test.fakebike" android:versionCode="1" android:versionName="test">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="FakeBike">
+        <activity android:name=".Main" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".Svc" android:exported="true"
+            android:foregroundServiceType="connectedDevice" />
+        <receiver android:name=".Rx" android:exported="true" />
+    </application>
+</manifest>

@@ -25,6 +25,7 @@ final class ManeuverMatcher {
     private static final int RENDER = 128;    // template render size
 
     private static final String[] NAMES = {
+            "arrive_left", "arrive_right", "ic_arrive_left", "ic_arrive_right",
             "maneuver_straight", "maneuver_depart", "maneuver_name_change",
             "maneuver_destination", "maneuver_destination_straight",
             "maneuver_destination_left", "maneuver_destination_right",
@@ -339,7 +340,7 @@ final class ManeuverMatcher {
         String n = name.startsWith("maneuver_") ? name.substring(9) : name;
         boolean right = n.contains("right");
         boolean left = n.contains("left");
-        if (n.contains("destination")) {
+        if (n.contains("destination") || n.contains("arrive")) {
             return TbtFrame.DEST_REACHED;
         }
         if (n.contains("u_turn")) {

@@ -17,6 +17,7 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -47,6 +48,11 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
     private TextView updateStatus;
     private Button updateButton;
     private boolean updateBusy;
+    private Button overlayButton;
+    private TextView overlayHint;
+    private TextView birthdayLabel;
+    private TextView batteryLabel;
+    private Button batteryButton;
 
     private final List<String> genModes = new ArrayList<>();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -81,6 +87,9 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         super.onResume();
         // The daily check may have finished while this screen was opening.
         refreshUpdateUi();
+        // Coming back from the system's "display over other apps" screen.
+        refreshOverlayUi();
+        refreshBatteryUi();
     }
 
     @Override
@@ -176,6 +185,42 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         col.addView(genSpinner);
 
         col.addView(Ui.rule(this));
+        col.addView(Ui.section(this, "Connection"));
+
+        CheckBox wakeBox = new CheckBox(this);
+        wakeBox.setText("Reconnect when the bike is switched on");
+        wakeBox.setTextSize(14);
+        wakeBox.setChecked(prefs.getBoolean(RelayService.K_WAKE, true));
+        wakeBox.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean(RelayService.K_WAKE, checked).apply();
+            ClusterLink.get().setWakeEnabled(checked);
+        });
+        col.addView(wakeBox);
+        col.addView(hint("After a few minutes without the bike the app stops trying and "
+                + "keeps a low-power watch for it instead, then connects by itself when the "
+                + "ignition comes on. Starting a route in Google Maps also retries at once."));
+
+        CheckBox bootBox = new CheckBox(this);
+        bootBox.setText("Start after the phone restarts");
+        bootBox.setTextSize(14);
+        bootBox.setChecked(prefs.getBoolean(BootReceiver.K_BOOT, true));
+        bootBox.setOnCheckedChangeListener((v, checked) ->
+                prefs.edit().putBoolean(BootReceiver.K_BOOT, checked).apply());
+        col.addView(bootBox);
+        col.addView(hint("There is also a Bike link tile for Quick Settings: edit the tiles in "
+                + "the notification shade and drag it in to connect or disconnect from there."));
+
+        batteryLabel = Ui.row(this, col, "Background running");
+        batteryButton = Ui.button(this, "Allow running in the background");
+        batteryButton.setOnClickListener(v -> Power.request(this));
+        col.addView(Ui.fullWidth(batteryButton));
+        col.addView(hint0("If the link drops whenever the screen is off, the phone is putting "
+                + "the app to sleep. Some brands (Xiaomi, Realme, Oppo, Vivo / iQOO, OnePlus) also need "
+                + "\"Autostart\" allowed and battery set to \"No restrictions\" in the app's "
+                + "system settings."));
+        refreshBatteryUi();
+
+        col.addView(Ui.rule(this));
         col.addView(Ui.section(this, "Phone"));
 
         CheckBox callsBox = new CheckBox(this);
@@ -195,6 +240,84 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         col.addView(hint("Shows the caller and lets the cluster's accept/decline keys answer "
                 + "or hang up."));
 
+        TextView prioLabel = new TextView(this);
+        prioLabel.setText("When a call comes in during navigation");
+        prioLabel.setTextSize(13);
+        prioLabel.setTextColor(Ui.secondary(this));
+        prioLabel.setPadding(dp(28), dp(8), 0, 0);
+        col.addView(prioLabel);
+
+        List<String> prioModes = new ArrayList<>();
+        for (int m = RelayService.CALL_PRIO_KEEP; m <= RelayService.CALL_PRIO_CLEAR_CALL; m++) {
+            String name = RelayService.callPriorityName(m);
+            prioModes.add(Character.toUpperCase(name.charAt(0)) + name.substring(1));
+        }
+        Spinner prioSpinner = new Spinner(this);
+        ArrayAdapter<String> pad = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, prioModes);
+        pad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        prioSpinner.setAdapter(pad);
+        prioSpinner.setSelection(prefs.getInt(RelayService.K_CALL_PRIO,
+                RelayService.CALL_PRIO_CLEAR));
+        prioSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                RelayService.callPriority = position;
+                prefs.edit().putInt(RelayService.K_CALL_PRIO, position).apply();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.leftMargin = dp(20);
+        prioSpinner.setLayoutParams(plp);
+        col.addView(prioSpinner);
+        col.addView(hint("While arrows keep arriving, the cluster can hide the caller. "
+                + "Clearing navigation gives the caller the screen; the arrows come back "
+                + "once you answer or the call ends. If the caller still does not show, try "
+                + "another mode. Check it with Test frames → Call during navigation."));
+
+        CheckBox appCallsBox = new CheckBox(this);
+        appCallsBox.setText("WhatsApp and other app calls");
+        appCallsBox.setTextSize(14);
+        appCallsBox.setChecked(prefs.getBoolean(RelayService.K_APP_CALLS, true));
+        appCallsBox.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean(RelayService.K_APP_CALLS, checked).apply();
+            PhoneBridge.get().setAppCallsEnabled(checked);
+        });
+        col.addView(appCallsBox);
+        col.addView(hint("WhatsApp, Telegram, Signal and similar calls show on the cluster like "
+                + "a phone call, and the answer/decline keys press the buttons on the app's "
+                + "own call notification. Needs \"Calls on the cluster\" on."));
+
+        CheckBox alertsBox = new CheckBox(this);
+        alertsBox.setText("Message alerts on the cluster");
+        alertsBox.setTextSize(14);
+        alertsBox.setChecked(prefs.getBoolean(RelayService.K_ALERTS, false));
+        alertsBox.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean(RelayService.K_ALERTS, checked).apply();
+            PhoneBridge.get().setAlertsEnabled(checked);
+        });
+        col.addView(alertsBox);
+        col.addView(hint("SMS and WhatsApp only, the two kinds the cluster knows. It shows who "
+                + "the message is from, never the text. Uses the notification access you "
+                + "already granted."));
+
+        CheckBox moreChatsBox = new CheckBox(this);
+        moreChatsBox.setText("Also Telegram, Signal, Instagram, Messenger");
+        moreChatsBox.setTextSize(14);
+        moreChatsBox.setChecked(prefs.getBoolean(RelayService.K_ALERTS_MORE, false));
+        moreChatsBox.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean(RelayService.K_ALERTS_MORE, checked).apply();
+            PhoneBridge.get().otherChatsEnabled = checked;
+        });
+        col.addView(moreChatsBox);
+        col.addView(hint("The cluster has no icon for these, so they appear as an SMS from "
+                + "the sender. Needs message alerts on."));
+
         CheckBox ridesBox = new CheckBox(this);
         ridesBox.setText("Record rides");
         ridesBox.setTextSize(14);
@@ -211,6 +334,62 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         col.addView(ridesBox);
         col.addView(hint("Distance, time and speed from GPS while the bike link is up. "
                 + "Saved on this phone only."));
+
+        col.addView(Ui.rule(this));
+        col.addView(Ui.section(this, "Take me home"));
+        col.addView(hint0("Where the cluster's take-me-home key (and the Home button on the "
+                + "main screen) should navigate. An address, a place name or \"lat,lng\"."));
+
+        final EditText homeEdit = new EditText(this);
+        homeEdit.setSingleLine(true);
+        homeEdit.setTextSize(15);
+        homeEdit.setHint("e.g. 12 MG Road, Pune");
+        homeEdit.setText(HomeNav.destination(this));
+        col.addView(Ui.fullWidth(homeEdit));
+
+        Button saveHome = Ui.button(this, "Save home");
+        saveHome.setOnClickListener(v -> {
+            String dest = homeEdit.getText().toString().trim();
+            prefs.edit().putString(RelayService.K_HOME, dest).apply();
+            Toast.makeText(this, dest.isEmpty() ? "Home cleared" : "Home saved",
+                    Toast.LENGTH_SHORT).show();
+        });
+        Button testHome = Ui.button(this, "Navigate home now");
+        testHome.setOnClickListener(v -> {
+            if (!HomeNav.start(this, false)) {
+                Toast.makeText(this, "Save a home first (and install Google Maps)",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        col.addView(Ui.buttonRow(this, saveHome, testHome));
+
+        overlayButton = Ui.button(this, "Let the cluster key open Maps by itself");
+        overlayButton.setOnClickListener(v -> {
+            try {
+                startActivity(new android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                Toast.makeText(this, "Open Settings → Apps → Ride Relay → Display over "
+                        + "other apps", Toast.LENGTH_LONG).show();
+            }
+        });
+        col.addView(Ui.fullWidth(overlayButton));
+        overlayHint = hint0("");
+        col.addView(overlayHint);
+        refreshOverlayUi();
+
+        col.addView(Ui.rule(this));
+        col.addView(Ui.section(this, "Birthday greeting"));
+        birthdayLabel = Ui.row(this, col, "Birthday");
+        Button setBirthday = Ui.button(this, "Set");
+        setBirthday.setOnClickListener(v -> pickBirthday());
+        Button clearBirthday = Ui.button(this, "Clear");
+        clearBirthday.setOnClickListener(v -> saveBirthday(0));
+        col.addView(Ui.buttonRow(this, setBirthday, clearBirthday));
+        col.addView(hint0("The official app sends the rider's birthday so the cluster can "
+                + "greet you on the day. Only the V2 89-byte status packet carries it."));
+        refreshBirthdayUi();
 
         col.addView(Ui.rule(this));
         col.addView(Ui.section(this, "NFC"));
@@ -264,6 +443,50 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         stop.setOnClickListener(v -> ClusterLink.get().sendTbt(TbtFrame.stop()));
         col.addView(Ui.fullWidth(stop));
 
+        Button callTest = Ui.button(this, "Call during navigation (30 s)");
+        callTest.setOnClickListener(v -> {
+            String why = CallTest.start();
+            if (why == null) {
+                why = ClusterLink.get().isReady()
+                        ? "Arrows now, a test call rings in 4 s"
+                        : "No bike connected — watch the preview on the main screen";
+            }
+            Toast.makeText(this, why, Toast.LENGTH_LONG).show();
+        });
+        col.addView(Ui.fullWidth(callTest));
+        col.addView(hint("Fake route plus a fake incoming call from \"Test Caller\". The "
+                + "cluster's answer/decline keys work on it; the real phone is not touched. "
+                + "Without a bike it plays on the main screen's preview only."));
+
+        Button keyAnswer = Ui.button(this, "Cluster key: Answer");
+        keyAnswer.setOnClickListener(v -> {
+            Lg.i("TEST cluster key: answer");
+            PhoneBridge.get().acceptCall();
+        });
+        Button keyDecline = Ui.button(this, "Cluster key: Decline");
+        keyDecline.setOnClickListener(v -> {
+            Lg.i("TEST cluster key: decline");
+            PhoneBridge.get().endCall();
+        });
+        col.addView(Ui.buttonRow(this, keyAnswer, keyDecline));
+        col.addView(hint("Does what the cluster's call keys do, without the bike: answers or "
+                + "ends the call that is ringing or active right now — a real one too. Useful "
+                + "for checking that WhatsApp calls can be answered on this phone."));
+
+        Button testSms = Ui.button(this, "Test SMS alert");
+        testSms.setOnClickListener(v -> testAlert(Alerts.TYPE_SMS));
+        Button testWa = Ui.button(this, "Test WhatsApp alert");
+        testWa.setOnClickListener(v -> testAlert(Alerts.TYPE_WHATSAPP));
+        col.addView(Ui.buttonRow(this, testSms, testWa));
+
+        Button clearBadges = Ui.button(this, "Clear missed-call and message badges");
+        clearBadges.setOnClickListener(v -> {
+            PhoneBridge.get().clearMissed();
+            PhoneBridge.get().clearAlerts();
+            Toast.makeText(this, "Badges cleared", Toast.LENGTH_SHORT).show();
+        });
+        col.addView(Ui.fullWidth(clearBadges));
+
         col.addView(Ui.rule(this));
         col.addView(Ui.section(this, "Log"));
 
@@ -286,6 +509,18 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
         Button copy = Ui.button(this, "Copy log");
         copy.setOnClickListener(v -> copyLog());
         col.addView(Ui.buttonRow(this, clear, copy));
+
+        Button report = Ui.button(this, "Copy cluster report");
+        report.setOnClickListener(v -> copyText("Cluster report",
+                "app " + Updater.currentVersion(this) + ", " + android.os.Build.MANUFACTURER
+                        + " " + android.os.Build.MODEL + ", Android "
+                        + android.os.Build.VERSION.RELEASE + "\n"
+                        + ClusterLink.get().report(), "Cluster report copied"));
+        col.addView(Ui.fullWidth(report));
+        col.addView(hint0("What this bike's cluster exposes over Bluetooth, and the last key "
+                + "state it reported. Connect first. Paste it when asking for a new model or "
+                + "feature to be supported. It has the bike's Bluetooth name and your phone "
+                + "model in it, but no contacts, messages or locations."));
 
         return root;
     }
@@ -351,6 +586,79 @@ public class AdvancedActivity extends Activity implements Lg.Sink {
             }
             Toast.makeText(AdvancedActivity.this, message, Toast.LENGTH_LONG).show();
         });
+    }
+
+    private void testAlert(int type) {
+        if (!ClusterLink.get().isReady()) {
+            Toast.makeText(this, "Connect to the bike first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!ClusterLink.get().hasAlerts()) {
+            Toast.makeText(this, "This cluster has no message-alert channel",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        PhoneBridge.get().testAlert(type);
+        Toast.makeText(this, "Alert sent — check the cluster", Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshBatteryUi() {
+        if (batteryLabel == null || batteryButton == null) {
+            return;
+        }
+        boolean ok = Power.unrestricted(this);
+        batteryLabel.setText(ok ? "Unrestricted" : "Restricted by the phone");
+        batteryButton.setVisibility(ok ? View.GONE : View.VISIBLE);
+    }
+
+    private void refreshOverlayUi() {
+        if (overlayButton == null || overlayHint == null) {
+            return;
+        }
+        boolean allowed = HomeNav.canOpenFromBackground(this);
+        overlayButton.setVisibility(allowed ? View.GONE : View.VISIBLE);
+        overlayHint.setText(allowed
+                ? "The cluster key opens Google Maps directly."
+                : "Android blocks a background app from opening Maps. Without \"Display over "
+                        + "other apps\" the key posts a notification to tap instead.");
+    }
+
+    private static final String[] MONTHS = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+    private void refreshBirthdayUi() {
+        if (birthdayLabel == null) {
+            return;
+        }
+        int mmdd = prefs.getInt(RelayService.K_BIRTHDAY, 0);
+        int month = mmdd / 100;
+        int day = mmdd % 100;
+        birthdayLabel.setText(month >= 1 && month <= 12 && day >= 1 && day <= 31
+                ? day + " " + MONTHS[month - 1] : "Not set");
+    }
+
+    private void saveBirthday(int mmdd) {
+        prefs.edit().putInt(RelayService.K_BIRTHDAY, mmdd).apply();
+        RelayService.applyBirthday(mmdd);
+        RelayService.pushGeneralNow();
+        refreshBirthdayUi();
+    }
+
+    private void pickBirthday() {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        int mmdd = prefs.getInt(RelayService.K_BIRTHDAY, 0);
+        int month = mmdd > 0 ? mmdd / 100 - 1 : now.get(java.util.Calendar.MONTH);
+        int day = mmdd > 0 ? mmdd % 100 : now.get(java.util.Calendar.DAY_OF_MONTH);
+        // The year is ignored; 2000 is a leap year so 29 Feb can be picked.
+        new android.app.DatePickerDialog(this,
+                (view, y, m, d) -> saveBirthday((m + 1) * 100 + d), 2000, month, day).show();
+    }
+
+    /** Small grey explanation that starts at the left edge (not under a checkbox). */
+    private TextView hint0(String text) {
+        TextView t = hint(text);
+        t.setPadding(0, dp(2), 0, dp(6));
+        return t;
     }
 
     /** Small grey explanation under a checkbox. */

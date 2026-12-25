@@ -12,7 +12,27 @@ package com.bajajnav.relay;
  * no checksum; the receiver trusts the length bytes.
  */
 final class Alerts {
+    /** Alert type 1 = a text message, 2 = WhatsApp. From com.bajajconnect.enums.Alert. */
+    static final int TYPE_SMS = 1;
+    static final int TYPE_WHATSAPP = 2;
+
     private Alerts() {
+    }
+
+    /**
+     * 44 bytes for the ALERTS_INFO characteristic (0410676e), the official
+     * ble.protocol.NewAlertsPacketV2 layout: type, sender length, 32-byte
+     * sender, big-endian epoch seconds, six bytes of padding. The message body
+     * is never sent — the cluster only has room for who it is from.
+     */
+    static byte[] alert(int type, String sender, long epochSeconds) {
+        byte[] b = new byte[44];
+        b[0] = (byte) type;
+        byte[] name = Pack.utf8(Pack.clean(sender), 32);
+        b[1] = (byte) name.length;
+        System.arraycopy(name, 0, b, 2, name.length);
+        Pack.putTime(b, 34, epochSeconds);
+        return b;
     }
 
     /** 63 bytes for the MISSED_CALL characteristic (0310676e). */

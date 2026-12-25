@@ -163,7 +163,9 @@ Only two kinds exist — `enums.Alert`: **SMS(1)** and **WAPP(2)**. There is no 
 
 The body is never sent: the cluster's field is 32 bytes and the official app only ever writes the sender.
 No checksum. The cluster counts these in general packet `[15]` and re-pulls the last body when the rider opens the list.
-Ride Relay does not implement this packet — it only mirrors calls — so its general packet keeps `[15]`/`[16]` at zero.
+Ride Relay sends this packet when *Message alerts* is switched on (off by default). It counts alerts in
+general packet `[15]`, and re-sends the latest one and echoes the request in `[16]` when the cluster's
+alert-get counter (control byte 12) changes.
 
 ### 4.2 Missed call packet (`MISSED_CALL_CHAR` = `0310676e-…`, 63 bytes)
 
@@ -386,3 +388,100 @@ Services: `0010676e-…` (chars `0110676e` WRITE, `0210676e` WRITE, `0310676e`, 
 `0510676e` WRITE, `0a10676e` READ), a second `0020676e-…` service (`1020676e` WRITE,
 `1120676e` READ) and `f000ffd0-0451-4000-b000-000000000000` (`f000ffd1` READ|WRITE).
 MTU negotiated to **247** (requested 256) — ample for the 48-byte frame.
+
+---
+
+## 9. What Ride Relay 1.8-n250 does with this
+
+Everything below is built from the layouts in §2–§4. Items marked **†** follow the documented layout but
+have not yet been confirmed on a cluster; the rest was already in use before 1.8.
+
+### 9.1 Calls while navigating †
+
+Field report, Pulsar N250 (2024): the caller shows normally, but not while a route is being relayed.
+The working explanation is that each turn-by-turn frame returns the cluster to its arrow screen, and one
+arrives every 800 ms. Ride Relay therefore holds the arrow frames back while a call needs the screen:
+
+| Mode | While ringing / dialling | After answering |
+|---|---|---|
+| Keep arrows | frames continue (pre-1.8 behaviour) | frames continue |
+| Pause arrows | no frames; navigation is not ended | frames resume |
+| Clear navigation while ringing (default) | one stop frame (type 0), then no frames | frames resume |
+| Clear navigation for the whole call | one stop frame, then no frames | frames resume when the call ends |
+
+While the phone rings the general packet is re-sent every tick instead of every 5 s, and in the write
+queue a general, missed-call or alert packet always goes ahead of a queued arrow frame. Which mode a
+given cluster needs is exactly what *Advanced → Test frames → Call during navigation* is for.
+
+### 9.2 Control keys
+
+| Control byte | Action | Echo |
+|---|---|---|
+| 0 (volume nibble) | set media volume | general `[0]` low nibble |
+| 1 / 2 / 3 | accept / reject / reject (no SMS is sent) | general `[4]` (v2) / `[5]` / `[6]` |
+| 5 † | take me home → Google Maps navigation to the saved address | TBT frame `[13]` |
+| 6–10 | media play / pause / next / previous / stop | general `[7..11]` (v2 only) † |
+| 11 | re-send the last missed call | general `[14]` |
+| 12 † | re-send the last alert | general `[16]` |
+| 13 † | "launch media player" → media play key | general `[12]` (v2 only) |
+| 14–17, byte 0 bits 6–7 | playlist and dial requests — **not handled**, see 9.4 | — |
+
+The first sample on every new link only seeds the previous values. Before 1.8 that was done once per
+process, so after the bike was switched off and on a changed counter could be mistaken for a key press.
+
+The take-me-home echo is the only one that travels in the arrow frame. With no route running no arrow
+frames are being sent, so the key is answered with a single stop frame (type 0) carrying `[13]`; it
+changes nothing on a cluster that is not showing navigation.
+
+The status packet sent when a link comes up is built before the first control read, so it would carry
+the previous link's echoes. The seeding sample therefore triggers one more status packet with the
+cluster's current counters, about 0.7 s after the link is ready.
+
+### 9.3 Phone status and frame fields †
+
+- Signal: Android's `SignalStrength.getLevel()` clamped to 1–4 in general `[2]` bits 0–2 (previously a
+  constant 4).
+- Headset: general `[0]` bit 4 when a wired or Bluetooth headset is an audio output (v2 only).
+- Do Not Disturb: general `[1]` bit 7 (v2 only).
+- Birthday: day in general `[2]` bits 3–7, month in `[3]` (v2 only), when the rider sets one.
+- Roundabout exit: TBT frame `[7]` high nibble, taken from Maps' text ("take the 2nd exit") when present.
+- Arrival: when Maps' navigation notification disappears with 120 m or less to go, a
+  destination-reached frame (icon 72) is held for 6 s before the stop frame.
+- App calls: WhatsApp / Telegram / Signal call notifications drive the same call state as a phone call;
+  accept and reject fire the notification's own answer / decline / hang-up actions.
+
+### 9.4 Still unmapped
+
+The packet layouts for `0510` playlist, `0610` media info, `0910` favourite contacts and `0b10` recent
+calls are not documented here, and neither are the playlist / dial bytes of the control characteristic.
+Showing the playing track or dialling from the cluster needs those layouts from the official app first.
+*Advanced → Copy cluster report* lists which of these characteristics a given bike exposes.
+
+### 9.5 Checked against a simulated cluster
+
+`tools/fakebike` is an Android app that advertises the service from §1.1 with the same characteristics
+and properties (control is read-only, no CCCD), logs every write, and lets `adb` change the control
+bytes to stand in for key presses. Run on a second Android 14 emulator next to the one running Ride
+Relay, the two talk over the emulators' shared virtual Bluetooth, so the phone side goes through the
+real Android stack: pairing, service discovery, MTU, the write queue and the 700 ms control poll.
+
+What the cluster side logged, 1.8-n250:
+
+| Scenario | Seen on the wire |
+|---|---|
+| Link setup | bond, discovery (`tbt gen ctl missed alert` all found), MTU request, first status packet, control polled every 700 ms, seeding sample followed by a corrected status packet |
+| Status packet | 55 bytes (legacy) and 89 bytes (v2), switched from *Advanced* |
+| Route | 48-byte arrow frame about every 0.8 s; one stop frame when the route ends |
+| Call during a route, *Clear navigation while ringing* | arrow frames, then one stop frame, then **no arrow frame for the whole ring** (14.75 s in the test) while the status packet with the caller repeats about every 0.8 s; arrow frames resume when the call ends |
+| Control bytes 1 / 2 | the call is answered / ended on the phone (Android reports the call active / disconnected), and the echo comes back in the next status packet |
+| Missed call | 63-byte packet on `0310` and the count in the status packet; control byte 11 re-sends it |
+| SMS | 44-byte packet on `0410` and the count in the status packet; control byte 12 re-sends it |
+| Control byte 0 (volume), 6–10 and 13 (media) | media volume / media keys on the phone, echoes in the status packet (`[7..12]`, v2) |
+| Control byte 5 (take me home) | one stop frame with `[13]` set |
+| Cluster off, on again | new link, no key press read from the changed counters, corrected echoes within one poll |
+| Cluster off until the phone gives up | the phone stops connecting, registers a filtered low-power scan, and connects again when the advertisement returns |
+
+What this does **not** show is anything a real cluster does with these packets: what it draws, which
+call mode it needs (§9.1), or whether it accepts the v2 status packet. The simulated side also negotiates
+a larger MTU (517) than the bike (247); every packet here fits in either. The **†** marks above stay
+until a bike has been seen doing it.

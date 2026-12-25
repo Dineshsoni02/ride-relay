@@ -8,4 +8,41 @@
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:backgroundDimEnabled">false</item>
     </style>
+
+    <!-- Dark rider theme for every screen. Ui.java reads textColorPrimary /
+         textColorSecondary from here, so screens built from its helpers follow. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material">
+        <item name="android:colorPrimary">@color/rr_bar</item>
+        <item name="android:colorPrimaryDark">@color/rr_bar</item>
+        <item name="android:colorAccent">@color/rr_accent</item>
+        <item name="android:colorControlNormal">@color/rr_text_2</item>
+        <item name="android:colorControlActivated">@color/rr_accent</item>
+        <item name="android:colorControlHighlight">@color/rr_ripple</item>
+        <item name="android:windowBackground">@color/rr_bg</item>
+        <item name="android:colorBackground">@color/rr_bg</item>
+        <item name="android:statusBarColor">@color/rr_bar</item>
+        <item name="android:navigationBarColor">@color/rr_bg</item>
+        <item name="android:textColorPrimary">@color/rr_text</item>
+        <item name="android:textColorSecondary">@color/rr_text_2</item>
+        <item name="android:actionBarStyle">@style/AppTheme.ActionBar</item>
+        <item name="android:alertDialogTheme">@style/AppTheme.Dialog</item>
+    </style>
+
+    <style name="AppTheme.ActionBar" parent="@android:style/Widget.Material.ActionBar.Solid">
+        <item name="android:background">@color/rr_bar</item>
+        <item name="android:elevation">0dp</item>
+        <item name="android:titleTextStyle">@style/AppTheme.ActionBarTitle</item>
+    </style>
+
+    <style name="AppTheme.ActionBarTitle"
+        parent="@android:style/TextAppearance.Material.Widget.ActionBar.Title">
+        <item name="android:textColor">@color/rr_text</item>
+    </style>
+
+    <style name="AppTheme.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/rr_accent</item>
+        <item name="android:colorBackground">@color/rr_surface</item>
+        <item name="android:textColorPrimary">@color/rr_text</item>
+        <item name="android:textColorSecondary">@color/rr_text_2</item>
+    </style>
 </resources>

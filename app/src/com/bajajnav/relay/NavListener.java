@@ -14,8 +14,12 @@ import android.service.notification.StatusBarNotification;
  * this grant for caller names.
  */
 public class NavListener extends NotificationListenerService {
+    /** A route that ends this close to its destination counts as an arrival. */
+    private static final int ARRIVAL_METERS = 120;
 
     private static volatile boolean connected = false;
+    /** Key of the navigation notification, so that no other Maps one can end the route. */
+    private String navKey;
 
     static boolean isConnected() {
         return connected;
@@ -34,6 +38,19 @@ public class NavListener extends NotificationListenerService {
         connected = true;
         PhoneBridge.get().attach(this);
         Lg.i("notification listener connected");
+        // Whatever is already up: a route started, or a call answered, before
+        // the listener was (re)connected may not be posted again for a while.
+        PhoneBridge.get().scanActive();
+        try {
+            StatusBarNotification[] active = getActiveNotifications();
+            if (active != null) {
+                for (StatusBarNotification sbn : active) {
+                    maps(sbn);
+                }
+            }
+        } catch (Exception e) {
+            Lg.w("reading current notifications failed: " + e);
+        }
     }
 
     @Override
@@ -60,8 +77,11 @@ public class NavListener extends NotificationListenerService {
         // The dialer first: it is cheap and must not be skipped if the Maps
         // parser below throws on an odd notification.
         PhoneBridge.get().onNotification(sbn);
+        maps(sbn);
+    }
 
-        if (!NavParser.GMAPS.equals(sbn.getPackageName())) {
+    private void maps(StatusBarNotification sbn) {
+        if (sbn == null || !NavParser.GMAPS.equals(sbn.getPackageName())) {
             return;
         }
         Notification n = sbn.getNotification();
@@ -74,6 +94,7 @@ public class NavListener extends NotificationListenerService {
             if (!nav) {
                 return;
             }
+            navKey = sbn.getKey();
             NavParser.dumpExtras(n);
             if (NavParser.parse(n)) {
                 RelayService.kick();
@@ -85,13 +106,25 @@ public class NavListener extends NotificationListenerService {
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
+        // An app call ends when its notification goes away.
+        PhoneBridge.get().onNotificationRemoved(sbn);
         if (sbn == null || !NavParser.GMAPS.equals(sbn.getPackageName())) {
             return;
         }
         Notification n = sbn.getNotification();
-        if (NavParser.isNavigation(n)) {
+        if (navKey != null ? navKey.equals(sbn.getKey()) : NavParser.isNavigation(n)) {
+            navKey = null;
             Lg.i("maps navigation notification removed");
-            NavState.clear();
+            int left = NavState.totalMeters;
+            if (NavState.active && NavState.arrivedUntilMs == 0
+                    && left > 0 && left <= ARRIVAL_METERS) {
+                // The route ended on the doorstep, not by being cancelled miles
+                // out: show the arrival flag for a moment before going blank.
+                Lg.i("route ended " + left + " m out -> destination reached");
+                NavState.arrive(RelayService.ARRIVE_HOLD_MS);
+            } else {
+                NavState.clear();
+            }
             RelayService.kick();
         }
     }

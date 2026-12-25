@@ -449,6 +449,14 @@ final class Updater {
                 openUnknownSources(activity);
                 return;
             }
+            if (!sameSigner(activity, apk)) {
+                // Android would refuse this at the last step with a cryptic
+                // "App not installed"; say why instead.
+                postInstall(cb, false, "This copy was built and signed on your own "
+                        + "computer, so the official release cannot install over it. "
+                        + "Rebuild from the updated source instead.");
+                return;
+            }
             PackageInstaller installer = activity.getPackageManager()
                     .getPackageInstaller();
             int id = -1;
@@ -494,6 +502,49 @@ final class Updater {
                         + shortError(ex));
             }
         });
+    }
+
+    /**
+     * Whether the downloaded APK carries the same signing certificate as the
+     * installed app. Android only updates in place when it does. "Cannot tell"
+     * counts as yes, so the system installer still gets the final say.
+     */
+    private static boolean sameSigner(Context c, File apk) {
+        try {
+            android.content.pm.PackageManager pm = c.getPackageManager();
+            android.content.pm.Signature[] mine;
+            android.content.pm.Signature[] theirs;
+            if (Build.VERSION.SDK_INT >= 28) {
+                int flag = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+                android.content.pm.PackageInfo a = pm.getPackageInfo(c.getPackageName(), flag);
+                android.content.pm.PackageInfo b =
+                        pm.getPackageArchiveInfo(apk.getAbsolutePath(), flag);
+                mine = a == null || a.signingInfo == null
+                        ? null : a.signingInfo.getApkContentsSigners();
+                theirs = b == null || b.signingInfo == null
+                        ? null : b.signingInfo.getApkContentsSigners();
+            } else {
+                int flag = android.content.pm.PackageManager.GET_SIGNATURES;
+                android.content.pm.PackageInfo a = pm.getPackageInfo(c.getPackageName(), flag);
+                android.content.pm.PackageInfo b =
+                        pm.getPackageArchiveInfo(apk.getAbsolutePath(), flag);
+                mine = a == null ? null : a.signatures;
+                theirs = b == null ? null : b.signatures;
+            }
+            if (mine == null || theirs == null || mine.length == 0 || theirs.length == 0) {
+                return true;
+            }
+            for (android.content.pm.Signature m : mine) {
+                for (android.content.pm.Signature t : theirs) {
+                    if (m.equals(t)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private static void openUnknownSources(Activity a) {
